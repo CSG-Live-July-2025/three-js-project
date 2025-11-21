@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Three.js Rubik's Cube</title>
+    <style>
+        body { margin: 0; background-color: #202020; overflow: hidden; }
+        canvas { display: block; }
+        #info {
+            position: absolute;
+            top: 10px;
+            width: 100%;
+            text-align: center;
+            color: white;
+            font-family: sans-serif;
+            pointer-events: none;
+            text-shadow: 1px 1px 2px black;
+            user-select: none;
+        }
+    </style>
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="info">
+        <strong>Rubik's Cube Demo</strong><br>
+        Click & Drag on a face to rotate a slice.<br>
+        Click & Drag background to rotate camera.
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+        // --- Configuration ---
+        const CUBE_SIZE = 1;
+        const SPACING = 0.02;
+        const TOTAL_SIZE = CUBE_SIZE + SPACING;
+        
+        // Standard Colors: Right(x+), Left(x-), Top(y+), Bottom(y-), Front(z+), Back(z-)
+        // Red, Orange, White, Yellow, Green, Blue
+        const COLORS = [0xb90000, 0xff5900, 0xffffff, 0xffd500, 0x009b48, 0x0045ad];
+        const BLACK = 0x202020;
+
+        // --- Scene Setup ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x222222);
+
+        const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+        camera.position.set(6, 5, 8);
+        camera.lookAt(0, 0, 0);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        // Lighting
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1.5);
+        dirLight.position.set(10, 20, 10);
+        scene.add(dirLight);
+
+        // --- Cube Generation ---
+        const allCubes = [];
+        // Geometry for a single cubelet
+        const geometry = new THREE.BoxGeometry(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE);
+
+        // Helper to create materials
+        // We create a material for each face. Inner faces are black.
+        function getMaterials(x, y, z) {
+            const mats = [];
+            // Order: Right (x+), Left (x-), Top (y+), Bottom (y-), Front (z+), Back (z-)
+            mats.push(new THREE.MeshStandardMaterial({ color: x === 1 ? COLORS[0] : BLACK, roughness: 0.5 })); // Right
+            mats.push(new THREE.MeshStandardMaterial({ color: x === -1 ? COLORS[1] : BLACK, roughness: 0.5 })); // Left
+            mats.push(new THREE.MeshStandardMaterial({ color: y === 1 ? COLORS[2] : BLACK, roughness: 0.5 })); // Top
+            mats.push(new THREE.MeshStandardMaterial({ color: y === -1 ? COLORS[3] : BLACK, roughness: 0.5 })); // Bottom
+            mats.push(new THREE.MeshStandardMaterial({ color: z === 1 ? COLORS[4] : BLACK, roughness: 0.5 })); // Front
+            mats.push(new THREE.MeshStandardMaterial({ color: z === -1 ? COLORS[5] : BLACK, roughness: 0.5 })); // Back
+            return mats;
+        }
+
+        // Generate 3x3x3 grid
+        for (let x = -1; x <= 1; x++) {
+            for (let y = -1; y <= 1; y++) {
+                for (let z = -1; z <= 1; z++) {
+                    const materials = getMaterials(x, y, z);
+                    const mesh = new THREE.Mesh(geometry, materials);
+                    
+                    // Set initial position
+                    mesh.position.set(x * TOTAL_SIZE, y * TOTAL_SIZE, z * TOTAL_SIZE);
+                    
+                    // Add custom data to track logical position if needed (though World Pos is enough)
+                    mesh.userData = { isCubelet: true };
+                    
+                    scene.add(mesh);
+                    allCubes.push(mesh);
+                }
+            }
+        }
+
+        // --- Interaction Logic ---
+        const controls = new OrbitControls(camera, renderer.domElement);
+        controls.enableDamping = true;
+        
+        const raycaster = new THREE.Raycaster();
+        const mouse = new THREE.Vector2();
+        
+        let isDragging = false;
+        let isRotating = false; // Global lock for animation
+        let startIntersect = null;
+        let dragPlane = new THREE.Plane();
+
+        window.addEventListener('mousedown', onMouseDown);
+        window.addEventListener('mousemove', onMouseMove);
+        window.addEventListener('mouseup', onMouseUp);
+
+        function onMouseDown(event) {
+            if (isRotating) return; // Wait for animation to finish
+
+            // Normalized mouse coordinates
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+
+            raycaster.setFromCamera(mouse, camera);
+            const intersects = raycaster.intersectObjects(allCubes);
+
+            if (intersects.length > 0) {
+                controls.enabled = false; // Disable camera orbit
+                startIntersect = intersects[0];
+                isDragging = true;
+
+                // Define a plane parallel to the camera or the face?
+                // To detect drag direction accurately in 3D, we project mouse onto the face's plane.
+                // The face normal gives us the plane normal.
+                // startIntersect.point is on the plane.
+                // startIntersect.face.normal is local, need world normal.
+                
+                const normalMatrix = new THREE.Matrix3().getNormalMatrix(startIntersect.object.matrixWorld);
+                const worldNormal = startIntersect.face.normal.clone().applyMatrix3(normalMatrix).normalize();
+                
+                dragPlane.setFromNormalAndCoplanarPoint(worldNormal, startIntersect.point);
+            }
+        }
+
+        function onMouseMove(event) {
+            if (!isDragging || isRotating || !startIntersect) return;
+
+            mouse.x = (event.clientX / window.innerWidth) * 2 - 1;
+            mouse.y = -(event.clientY / window.innerHeight) * 2 + 1;
+            
+            raycaster.setFromCamera(mouse, camera);
+            const targetPoint = new THREE.Vector3();
+            
+            // Intersect with the infinite plane of the face we clicked
+            raycaster.ray.intersectPlane(dragPlane, targetPoint);
+
+            if (targetPoint) {
+                const moveVector = targetPoint.clone().sub(startIntersect.point);
+                
+                // Determine threshold to trigger move (e.g., 0.3 units)
+                if (moveVector.length() > 0.3) {
+                    attemptRotate(startIntersect, moveVector);
+                    isDragging = false; // Stop dragging after triggering one move
+                    controls.enabled = true;
+                    startIntersect = null;
+                }
+            }
+        }
+
+        function onMouseUp() {
+            isDragging = false;
+            controls.enabled = true;
+            startIntersect = null;
+        }
+
+        // --- Rotation Logic ---
+        function attemptRotate(intersect, moveVector) {
+            isRotating = true;
+
+            const object = intersect.object;
+            const normalMatrix = new THREE.Matrix3().getNormalMatrix(object.matrixWorld);
+            const localNormal = intersect.face.normal.clone();
+            const worldNormal = localNormal.clone().applyMatrix3(normalMatrix).normalize();
+
+            // Determine dominant axis of movement relative to the face
+            // We project the moveVector onto the 2 axes perpendicular to the normal.
+            // But simpler: world axes (X, Y, Z)
+            
+            let rotationAxis = ''; // 'x', 'y', 'z'
+            let direction = 1;
+
+            // Get absolute components of normal to know which face we are on
+            const nx = Math.abs(worldNormal.x);
+            const ny = Math.abs(worldNormal.y);
+            const nz = Math.abs(worldNormal.z);
+
+            // Get absolute components of movement
+            const dx = Math.abs(moveVector.x);
+            const dy = Math.abs(moveVector.y);
+            const dz = Math.abs(moveVector.z);
+
+            // Logic to determine rotation axis based on Face + Drag Direction
+            // Case 1: Clicked on Left/Right Face (Normal X)
+            if (nx > 0.5) {
+                // We can drag in Y (rotate Z) or Z (rotate Y)
+                if (dy > dz) { rotationAxis = 'z'; direction = -Math.sign(moveVector.y) * Math.sign(worldNormal.x); }
+                else         { rotationAxis = 'y'; direction = Math.sign(moveVector.z) * Math.sign(worldNormal.x); }
+            } 
+            // Case 2: Clicked on Top/Bottom Face (Normal Y)
+            else if (ny > 0.5) {
+                // We can drag in X (rotate Z) or Z (rotate X)
+                if (dx > dz) { rotationAxis = 'z'; direction = Math.sign(moveVector.x) * Math.sign(worldNormal.y); }
+                else         { rotationAxis = 'x'; direction = -Math.sign(moveVector.z) * Math.sign(worldNormal.y); }
+            }
+            // Case 3: Clicked on Front/Back Face (Normal Z)
+            else if (nz > 0.5) {
+                // We can drag in X (rotate Y) or Y (rotate X)
+                if (dx > dy) { rotationAxis = 'y'; direction = -Math.sign(moveVector.x) * Math.sign(worldNormal.z); }
+                else         { rotationAxis = 'x'; direction = Math.sign(moveVector.y) * Math.sign(worldNormal.z); }
+            }
+
+            if (!rotationAxis) {
+                isRotating = false;
+                return;
+            }
+
+            // Identify which slice to rotate
+            // We need to group all cubes that share the same coordinate on the rotation axis
+            // as the clicked object.
+            // Note: Objects might have slight float errors, use Math.round
+            const coord = Math.round(object.position[rotationAxis] / TOTAL_SIZE);
+            
+            rotateSlice(rotationAxis, coord, direction);
+        }
+
+        function rotateSlice(axis, coord, direction) {
+            // 1. Find objects
+            const activeCubes = [];
+            allCubes.forEach(cube => {
+                // Get local position relative to world (0,0,0)
+                // Since cubes are children of scene, position is world position
+                const pos = cube.position[axis] / TOTAL_SIZE;
+                if (Math.abs(Math.round(pos) - coord) < 0.1) {
+                    activeCubes.push(cube);
+                }
+            });
+
+            // 2. Create Pivot
+            const pivot = new THREE.Object3D();
+            pivot.rotation.set(0, 0, 0);
+            pivot.updateMatrixWorld();
+            scene.add(pivot);
+
+            // 3. Attach cubes to pivot
+            // attach() keeps world transform but changes parent
+            activeCubes.forEach(cube => {
+                pivot.attach(cube);
+            });
+
+            // 4. Animate
+            const targetRotation = (Math.PI / 2) * direction;
+            const axisVector = new THREE.Vector3();
+            axisVector[axis] = 1;
+            
+            const duration = 300; // ms
+            const startTime = Date.now();
+            const startRotation = pivot.rotation[axis];
+
+            function animateRotation() {
+                const elapsed = Date.now() - startTime;
+                let progress = elapsed / duration;
+                
+                if (progress >= 1) {
+                    progress = 1;
+                    // Finish
+                    pivot.rotation[axis] = targetRotation;
+                    pivot.updateMatrixWorld();
+                    
+                    // Detach and clean up
+                    activeCubes.forEach(cube => {
+                        scene.attach(cube); // Re-attach to scene
+                        // Snap positions and rotations to clean numbers
+                        cube.position.x = Math.round(cube.position.x / TOTAL_SIZE) * TOTAL_SIZE;
+                        cube.position.y = Math.round(cube.position.y / TOTAL_SIZE) * TOTAL_SIZE;
+                        cube.position.z = Math.round(cube.position.z / TOTAL_SIZE) * TOTAL_SIZE;
+                        
+                        cube.rotation.x = Math.round(cube.rotation.x / (Math.PI/2)) * (Math.PI/2);
+                        cube.rotation.y = Math.round(cube.rotation.y / (Math.PI/2)) * (Math.PI/2);
+                        cube.rotation.z = Math.round(cube.rotation.z / (Math.PI/2)) * (Math.PI/2);
+                        
+                        cube.updateMatrixWorld();
+                    });
+                    
+                    scene.remove(pivot);
+                    isRotating = false;
+                } else {
+                    // Ease out cubic
+                    const ease = 1 - Math.pow(1 - progress, 3);
+                    pivot.rotation[axis] = startRotation + (targetRotation * ease);
+                    pivot.updateMatrixWorld();
+                    requestAnimationFrame(animateRotation);
+                }
+            }
+
+            animateRotation();
+        }
+
+        // --- Main Loop ---
+        function animate() {
+            requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        }
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+        animate();
+    </script>
+</body>
+</html>
